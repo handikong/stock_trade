@@ -1,7 +1,8 @@
 """大盘简报的官方来源，记录缺项与时点，不使用模型猜测新闻。"""
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import StringIO
+import json
 import math
 import re
 from urllib.parse import urlparse
@@ -14,6 +15,10 @@ import httpx
 from .external_briefs import _date, _plain, _value
 
 VIX_SOURCE = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
+CNN_FEAR_GREED = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
+ALPACA_SPY_CHAIN = "https://data.alpaca.markets/v1beta1/options/snapshots/SPY"
+FEAR_RATINGS = {"extreme fear": "极度恐惧", "fear": "恐惧", "neutral": "中性",
+                "greed": "贪婪", "extreme greed": "极度贪婪"}
 FOMC = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 BLS_CALENDAR = "https://www.bls.gov/schedule/news_release/bls.ics"
 FEEDS = {
@@ -27,8 +32,8 @@ MONTHS = {name:i for i,name in enumerate(
     "January February March April May June July August September October November December".split(),1)}
 
 
-def _download(client, url):
-    with client.stream("GET",url) as response:
+def _download(client, url, **kwargs):
+    with client.stream("GET",url,**kwargs) as response:
         response.raise_for_status()
         data = bytearray()
         for chunk in response.iter_bytes():
@@ -52,6 +57,90 @@ def vix_history(client):
         if math.isfinite(value) and value>0:
             prices[day] = value
     return prices
+
+
+def fear_greed(client, *, reference_time, target):
+    try:
+        payload = json.loads(_download(client, CNN_FEAR_GREED))
+        current = payload["fear_and_greed"]
+        score = float(current["score"])
+        rating = current["rating"].strip().lower().replace("_", " ")
+        updated = datetime.fromisoformat(current["timestamp"])
+        if not 0 <= score <= 100 or rating not in FEAR_RATINGS or updated.tzinfo is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return {"status": "unavailable", "message": "CNN 未提供有效的情绪分数或更新时间"}
+    except httpx.HTTPError:
+        return {"status": "unavailable", "message": "CNN 情绪数据源暂不可用"}
+    if updated > reference_time:
+        return {"status": "unavailable", "message": "CNN 当前读数晚于简报时点"}
+    return {"status": "ready" if updated.astimezone(NY).date().isoformat() >= target else "stale",
+            "score": score, "rating": FEAR_RATINGS[rating], "updated_at": updated.isoformat(),
+            "updated_beijing": updated.astimezone(BJ).strftime("%m-%d %H:%M"), "source_url": CNN_FEAR_GREED}
+
+
+def _option_leg(item, *, close_time, reference_time):
+    try:
+        quote = item["latestQuote"]
+        bid, ask = float(quote["bp"]), float(quote["ap"])
+        iv = float(item["impliedVolatility"])
+        at = datetime.fromisoformat(quote["t"])
+        mid = (bid + ask) / 2
+        if not (math.isfinite(mid) and 0 < bid <= ask and 0 < iv <= 5 and (ask - bid) <= mid * 0.25):
+            return None
+        if at.tzinfo is None or at > reference_time or abs(at - close_time) > timedelta(minutes=15):
+            return None
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return None
+    return {"bid": bid, "ask": ask, "iv": iv, "at": at}
+
+
+def spy_option_move(client, *, spot, close_time, next_close, reference_time, feed, key, secret):
+    """取指定次日到期合约的同执行价报价，计算到次日常规收盘的一倍标准差近似。"""
+    expiry = next_close.astimezone(NY).date()
+    result = {"status": "unavailable", "target_session": expiry.isoformat(), "feed": feed}
+    if not key or not secret:
+        return {**result, "message": "未配置 Alpaca 行情凭据"}
+    params = {"feed": feed, "limit": 1000, "root_symbol": "SPY", "expiration_date": expiry.isoformat(),
+              "strike_price_gte": spot * 0.98, "strike_price_lte": spot * 1.02}
+    headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+    try:
+        payload = json.loads(_download(client, ALPACA_SPY_CHAIN, params=params, headers=headers))
+        if payload.get("next_page_token"):
+            return {**result, "message": "Alpaca 近价期权链返回不完整"}
+        snapshots = payload["snapshots"]
+    except httpx.HTTPStatusError as exc:
+        return {**result, "message": f"Alpaca 期权链 HTTP {exc.response.status_code}"}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        return {**result, "message": "Alpaca 期权数据暂不可用或返回格式异常"}
+    if not isinstance(snapshots, dict):
+        return {**result, "message": "Alpaca 期权链格式异常"}
+
+    pairs = {}
+    pattern = re.compile(rf"SPY{expiry:%y%m%d}([CP])(\d{{8}})")
+    for symbol, item in snapshots.items():
+        match = pattern.fullmatch(symbol)
+        if match and (quote := _option_leg(item, close_time=close_time, reference_time=reference_time)):
+            strike = int(match[2]) / 1000
+            pairs.setdefault(strike, {})[match[1]] = {**quote, "symbol": symbol}
+    for strike in sorted(pairs, key=lambda strike: (abs(strike - spot), strike)):
+        pair = pairs[strike]
+        if not (0.98 * spot <= strike <= 1.02 * spot and "C" in pair and "P" in pair):
+            continue
+        call, put = pair["C"], pair["P"]
+        if abs(call["at"] - put["at"]) > timedelta(minutes=5):
+            continue
+        anchor = max(call["at"], put["at"])
+        years = (next_close - anchor).total_seconds() / (365 * 86400)
+        if years <= 0:
+            continue
+        iv = (call["iv"] + put["iv"]) / 2
+        move = iv * math.sqrt(years)
+        return {**result, "status": "ready", "as_of": anchor.isoformat(), "strike": strike,
+                "call": {**call, "at": call["at"].isoformat()}, "put": {**put, "at": put["at"].isoformat()},
+                "iv": iv, "time_years": years, "base_close": spot, "move_pct": move * 100,
+                "low": max(0, spot * (1 - move)), "high": spot * (1 + move), "method": "atm_iv_sqrt_act365"}
+    return {**result, "message": "缺少同执行价、时间和价差有效的 SPY 次日到期双边报价"}
 
 
 def _rss(raw, url, name, since, now):

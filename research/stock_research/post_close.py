@@ -35,20 +35,23 @@ class Policy(BaseModel):
     poll_seconds: int = Field(ge=5,le=300)
     volume_top50_enabled: bool = False
     futu_heat_enabled: bool = False
+    futu_heat_feishu_enabled: bool = False
     # 兼容旧配置和任务快照。旧 A 股人气榜入口已经停用。
     cn_heat_enabled: bool = False
     cn_heat_time: str = "16:30"
     cn_heat_until: str = "19:00"
     cn_enabled: bool = True
+    cn_feishu_enabled: bool = False
     cn_market_time: str = "15:35"
     cn_market_until: str = "21:00"
     cn_scan_time: str = "08:00"
     cn_push_time: str = "09:00"
     cn_push_until: str = "09:30"
+    cn_weekly_brief_time: str | None = None
     weekly_valuation_enabled: bool = False
     weekly_valuation_time: str = "08:00"
     market_brief_enabled: bool = False
-    market_brief_time: str = "07:00"
+    market_brief_time: str = "08:00"
     market_brief_until: str = "12:00"
     market_brief_feishu_enabled: bool = False
     # 自定义旧配置缺此字段时，A 股沿用旧的共用开关。
@@ -57,6 +60,10 @@ class Policy(BaseModel):
     holdings_brief_time: str = "08:00"
     holdings_brief_until: str = "12:00"
     holdings_brief_feishu_enabled: bool = False
+
+    @property
+    def cn_weekly_start(self):
+        return self.market_brief_time if self.cn_weekly_brief_time is None else self.cn_weekly_brief_time
 
     @model_validator(mode="after")
     def valid(self):
@@ -67,13 +74,16 @@ class Policy(BaseModel):
             raise ValueError("计划开始日期需要YYYY-MM-DD格式")
         values = (self.market_time,self.signal_time,self.catch_up_until,self.weekly_valuation_time,
                   self.market_brief_time,self.market_brief_until,self.holdings_brief_time,self.holdings_brief_until,
-                  self.cn_market_time,self.cn_market_until,self.cn_scan_time,self.cn_push_time,self.cn_push_until)
+                  self.cn_market_time,self.cn_market_until,self.cn_scan_time,self.cn_push_time,self.cn_push_until,
+                  self.cn_weekly_start)
         if any(not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",v) for v in values):
             raise ValueError("计划时间需要HH:MM格式")
         if not self.market_time < self.signal_time < self.catch_up_until:
             raise ValueError("需要满足行情时间＜策略时间＜当日补跑截止时间")
         if not self.market_brief_time<self.market_brief_until:
             raise ValueError("大盘报告生成时间需早于补跑截止")
+        if not self.cn_weekly_start < self.market_brief_until:
+            raise ValueError("A 股周报生成时间需早于大盘报告补跑截止")
         if not self.holdings_brief_time<self.holdings_brief_until:
             raise ValueError("持仓复盘生成时间需早于补跑截止")
         if not self.cn_scan_time<=self.cn_push_time<self.cn_push_until<="09:30":
@@ -411,6 +421,18 @@ def _market(job, result):
             logger.warning("%s · %s；继续原关注池日线更新", target, message)
         result["symbols"] = symbols
         _checkpoint(job.id,result,0,message)
+    if "spy_reference" not in result and _allowed(job.payload):
+        # 大盘推送判断依赖 SPY，即使 SPY 没有加进个股关注池也先准备日线。
+        from .market_brief import _benchmark_bars
+        target = job.payload["target_session"]
+        try:
+            _, provenance = _benchmark_bars("SPY", target)
+            result["spy_reference"] = {"status": "READY", **provenance}
+        except Exception as exc:
+            message = failure_detail(exc)["message"]
+            result["spy_reference"] = {"status": "UNAVAILABLE", "as_of": target, "message": message}
+            result["warnings"].append({"symbol": "SPY", "message": "大盘动能日线待补 · " + message})
+        _checkpoint(job.id, result, 0, "SPY 大盘参考日线已处理")
     completed = {r["symbol"] for r in result["items"]}
     for index,symbol in enumerate(symbols,1):
         if symbol in completed:
@@ -444,6 +466,7 @@ def _market(job, result):
 
 def _signals(job, result):
     from . import notifications
+    from .market_brief import cached_spy_band
     with Session() as session:
         dependency = session.get(Job,job.payload["market_job_id"])
         if (dependency is None or dependency.status not in ("completed","failed")
@@ -479,6 +502,8 @@ def _signals(job, result):
     scan = watchlist.scan_record(result["scan_id"])
     if not _allowed(job.payload):
         return {**result,"status":"expired","message":"策略计算后处理窗口结束或计划已停用，不发送"}
+    band = cached_spy_band(job.payload["target_session"])
+    result["spy_band"] = band
     for row in scan["results"]:
         if row["status"]!="OK":
             result["warnings"].append({"symbol":row["symbol"],"message":(row.get("error") or {}).get("message") or "扫描资料未达到当前有效要求，不推送"})
@@ -490,8 +515,14 @@ def _signals(job, result):
         message = "当日没有当前有效买点，未发送飞书消息" if valid else "扫描没有有效结果，未发送飞书消息"
         return {**result,"status":"partial" if result["warnings"] else "complete",
                 "message":message,"notifications":{"status":"NO_BUYS" if valid else "NO_VALID_SCAN","message":message}}
+    if not band["allow_buy_push"]:
+        message = band["message"] + "，买点已记录，暂停自动推送"
+        return {**result, "status": "partial" if result["warnings"] or band["state"] == "UNKNOWN" else "complete",
+                "message": message, "notifications": {"status": "SKIPPED_MARKET_" + band["state"], "message": message}}
+    _checkpoint(job.id, result, 70, "SPY 大盘动能允许推送 · " + band["label"])
+    buy_note = "标普 500 · 动能修复中。本条买点仅供观察。" if band["state"] == "WATCH" else None
     outcome = notifications.run(scan_id=result["scan_id"],send=True,cached_research=True,buy_only=True,
-                                delivery_guard=lambda: _allowed(job.payload))
+                                buy_note=buy_note, delivery_guard=lambda: _allowed(job.payload))
     if not outcome["items"]:
         outcome["status"] = "NO_CURRENT_EVENTS"
         outcome["message"] = "买点在投递复核时已失效，未发送"
@@ -512,11 +543,20 @@ def _heat(job, result):
     allowed = lambda: _heat_day(policy()) == day
     if not allowed():
         return {**result,"status":"expired","message":"富途热榜更新窗口已结束或已停用"}
-    report = futu_heat.sync(day,send=True,allowed=allowed)
-    notice = report["delivery"]
-    if notice["status"] not in ("SENT","NO_ADDITIONS"):
+    report = futu_heat.sync(day, send=False, allowed=allowed)
+    if policy().futu_heat_feishu_enabled:
+        def push_allowed():
+            cfg = policy()
+            return cfg.futu_heat_feishu_enabled and _heat_day(cfg) == day
+
+        report = futu_heat.send_notice(report, allowed=push_allowed)
+        notice = report["delivery"]
+    else:
+        notice = {"status": "DISABLED", "message": "富途热榜仅更新关注池"}
+    if notice["status"] not in ("SENT","NO_ADDITIONS","DISABLED"):
         result["warnings"].append({"message":notice.get("message") or f"飞书状态 {notice['status']}，未确认送达"})
-    delivery = {"SENT":"飞书已接收","NO_ADDITIONS":"无新增，未发飞书"}.get(notice["status"],f"飞书 {notice['status']}")
+    delivery = {"SENT":"飞书已接收","NO_ADDITIONS":"无新增，未发飞书",
+                "DISABLED":"仅更新关注池"}.get(notice["status"],f"飞书 {notice['status']}")
     result.update(status="partial" if result["warnings"] else "complete",
                   added=[row["symbol"] for row in report["added"]], active_count=report["active_count"],
                   delivery=notice,message=f"富途热榜完成：新增{len(report['added'])}只，当前{report['active_count']}只 · {delivery}")

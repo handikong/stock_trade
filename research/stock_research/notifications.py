@@ -105,9 +105,13 @@ def _key(item, destination_key):
                    signal.get("entry_signal_date"), signal.get("to_level") if item["kind"] == "ALERT" else None])
 
 
-def _card(item, research):
+def _card(item, research, *, buy_note=None):
     if item["kind"]=="BUY":
-        return buy_card(item["symbol"],research,item=item)
+        card = buy_card(item["symbol"],research,item=item)
+        if buy_note:
+            card["header"]["template"] = "orange"
+            card["body"]["elements"].insert(0, {"tag": "markdown", "content": buy_note})
+        return card
     signal = item["signal"]; kind = item["kind"]
     label = "达到退出条件，请手动决定" if kind == "EXIT_CONDITION" else signal["status_label"]
     color = "green" if kind == "ALERT" and signal.get("to_level") == 0 else "orange" if kind == "ALERT" else "red"
@@ -138,7 +142,7 @@ def _allowed(row, retry_failed, retry_unknown):
 
 
 def run(*, symbol=None, scan_id=None, refresh=False, send=False, cached_research=False, retry_failed=False, retry_unknown=False,
-        buy_only=False, delivery_guard=None, region="US"):
+        buy_only=False, delivery_guard=None, region="US", buy_note=None):
     if type(buy_only) is not bool or (delivery_guard is not None and not callable(delivery_guard)):
         raise ValueError("买点筛选或计划任务投递检查参数无效")
     symbol = watchlist.normalize_symbol(symbol) if symbol is not None else None
@@ -203,7 +207,7 @@ def run(*, symbol=None, scan_id=None, refresh=False, send=False, cached_research
                         logger.warning("%s研究未完成，保留技术信号并标注资料缺口", item["symbol"])
                         research_cache[item["symbol"]] = {"lines": ["本次研究未完成；资料待补齐，不得据此判为基本面通过。"], "versions": {}}
                 research = research_cache[item["symbol"]]
-            card = _card(item, research)
+            card = _card(item, research, buy_note=buy_note)
             handled += 1
             if not send:
                 results.append({"id": key, "symbol": item["symbol"], "kind": item["kind"], "status": "PREVIEW", "card": card})
@@ -235,13 +239,9 @@ def run(*, symbol=None, scan_id=None, refresh=False, send=False, cached_research
                 session.commit()
             try:
                 next_send_at = time.monotonic() + 0.65
-                if region == "CN":
-                    accepted = feishu.send(card,allowed=delivery_guard)
-                    status, error = (("SENT","") if accepted else
-                                     ("SKIPPED_SCHEDULE_WINDOW","投递前处理窗口已结束"))
-                else:
-                    feishu.send(card)
-                    status, error = "SENT", ""
+                accepted = feishu.send(card, allowed=delivery_guard)
+                status, error = (("SENT", "") if accepted else
+                                 ("SKIPPED_SCHEDULE_WINDOW", "投递前处理窗口已结束"))
             except feishu.DeliveryFailure as exc:
                 status = exc.status; error = str(exc)
             with Session() as session:

@@ -31,7 +31,7 @@ def current_window(cfg, *, at=None):
                 phases.append("morning")
     elif local.weekday()==5:
         monday = (local.date()-timedelta(days=5)).isoformat()
-        if target>=monday and cfg.market_brief_enabled and cfg.market_brief_time<=clock<cfg.market_brief_until:
+        if target>=monday and cfg.market_brief_enabled and cfg.cn_weekly_start<=clock<cfg.market_brief_until:
             phases.append("weekly")
         if cfg.weekly_valuation_enabled and clock>=cfg.weekly_valuation_time:
             phases.append("valuation")
@@ -200,8 +200,14 @@ def _morning(job, result, allowed, checkpoint):
         scan_id = (prep.result or {}).get("scan_id") if prep else None
     scan = watchlist.scan_record(scan_id,region="CN") if scan_id else {}
     valid = [row for row in scan.get("results",[]) if row["status"]=="OK"]
+
+    def push_allowed():
+        return allowed() and policy().cn_feishu_enabled
+
     if result.get("notifications") is None and allowed():
-        if not valid:
+        if not policy().cn_feishu_enabled:
+            result["notifications"] = {"status":"DISABLED","items":[],"message":"A 股自动推送已暂停，保留扫描结果"}
+        elif not valid:
             message = "没有有效扫描结果，未发买点飞书"
             result["notifications"] = {"status":"NO_VALID_SCAN","items":[],"message":message}
             result["warnings"].append({"message":message})
@@ -209,7 +215,7 @@ def _morning(job, result, allowed, checkpoint):
             result["notifications"] = {"status":"NO_BUYS","items":[],"message":"扫描有效，未触发买点"}
         else:
             try:
-                outcome = notifications.run(scan_id=scan_id,send=True,buy_only=True,delivery_guard=allowed,region="CN")
+                outcome = notifications.run(scan_id=scan_id,send=True,buy_only=True,delivery_guard=push_allowed,region="CN")
                 result["warnings"].extend({"message":warning} for warning in outcome["warnings"])
                 for item in outcome["items"]:
                     if item["status"] not in ("SENT","SKIPPED_SENT"):
@@ -233,7 +239,7 @@ def _morning(job, result, allowed, checkpoint):
         report = result["holdings_report"]
         def holdings_blocked():
             current = policy()
-            if not current.holdings_brief_enabled or not current.holdings_brief_feishu_enabled:
+            if not current.cn_feishu_enabled or not current.holdings_brief_enabled or not current.holdings_brief_feishu_enabled:
                 return "DISABLED","持仓复盘飞书已关闭，仅保存本地复盘"
             if not allowed():
                 return "SKIPPED_WINDOW","A 股盘前发送窗口结束或任务停用"
@@ -241,10 +247,13 @@ def _morning(job, result, allowed, checkpoint):
                 if [(row.symbol,row.version) for row in cn_holdings.positions(session)] != [
                     (row["symbol"],row["version"]) for row in report["items"]]:
                     return "SKIPPED_CHANGED","持仓或版本已变化，未发送旧复盘"
-        if not report["items"]:
+        if not policy().cn_feishu_enabled:
+            notes["holdings"] = {"status":"DISABLED","message":"A 股自动推送已暂停，仅保存持仓复盘"}
+        elif not report["items"]:
             notes["holdings"] = {"status":"NO_HOLDINGS","message":"没有登记 A 股持仓"}
-        for part,card in enumerate(cn_briefs.holdings_cards(report),1):
-            _send_report(job,result,card,"holdings",part,holdings_blocked,checkpoint)
+        else:
+            for part,card in enumerate(cn_briefs.holdings_cards(report),1):
+                _send_report(job,result,card,"holdings",part,holdings_blocked,checkpoint)
     else:
         notes["holdings"] = {"status":"DISABLED" if not cfg.holdings_brief_enabled else "SKIPPED_WINDOW"}
     if cfg.market_brief_enabled and allowed():
@@ -253,11 +262,14 @@ def _morning(job, result, allowed, checkpoint):
         def market_blocked():
             current = policy()
             push = current.cn_market_brief_feishu_enabled
-            if not current.market_brief_enabled or not (current.market_brief_feishu_enabled if push is None else push):
+            if (not current.cn_feishu_enabled or not current.market_brief_enabled
+                    or not (current.market_brief_feishu_enabled if push is None else push)):
                 return "DISABLED","A 股大盘飞书已关闭，仅保存本地简报"
             if not allowed():
                 return "SKIPPED_WINDOW","A 股盘前发送窗口结束或任务停用"
-        if report and report["benchmarks"]:
+        if not policy().cn_feishu_enabled:
+            notes["market"] = {"status":"DISABLED","message":"A 股自动推送已暂停，仅保存大盘简报"}
+        elif report and report["benchmarks"]:
             _send_report(job,result,market_brief._card(report),"market",1,
                          market_blocked,checkpoint)
         else:

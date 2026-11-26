@@ -190,8 +190,9 @@ def send_notice(report, *, allowed):
     card = None
     try:
         card = _card(report)
-        feishu.send(card)
-        delivery = {"status":"SENT","message":"飞书确认接收"}
+        accepted = feishu.send(card, allowed=allowed)
+        delivery = ({"status":"SENT","message":"飞书确认接收"} if accepted else
+                    {"status":"SKIPPED_WINDOW","message":"富途热榜投递窗口已结束或推送已暂停"})
     except feishu.DeliveryFailure as exc:
         delivery = {"status":exc.status,"message":str(exc)}
     except Exception:

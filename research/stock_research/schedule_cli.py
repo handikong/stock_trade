@@ -1,5 +1,6 @@
 """盘后任务状态入口；不自行启动服务，也不借状态查询触发抓取或群消息。"""
 import logging
+import re
 from datetime import date, timedelta
 
 from .cli import ChineseParser, configure_console_logging, dump
@@ -8,32 +9,127 @@ from .console_tables import table
 logger=logging.getLogger(__name__)
 
 
+def _show_market_card(card, *, as_json):
+    from .notification_cards import card_text
+
+    if as_json:
+        print(dump(card))
+        return
+    header = card.get("header") or {}
+    headings = [(header.get(key) or {}).get("content") for key in ("title", "subtitle")]
+    heading = "\n".join(line for line in headings if line)
+    blocks = [heading] if heading else []
+    for content in card_text(card):
+        content = content.replace("<br>", "\n")
+        content = content.replace("<font color='red'>", "").replace("</font>", "")
+        content = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", content)
+        blocks.append("\n".join(line.rstrip() for line in content.splitlines()))
+    print("\n\n".join(blocks))
+
+
+def _archived_market_push(args):
+    from .cli_helpers import storage_ready
+    from .market_brief import push_archive, saved
+
+    filters = {"local_date": args.date, "as_of_session": args.session, "report_type": args.report}
+    if not storage_ready("research_jobs"):
+        message = "当前配置的数据库没有任务表，请在运行后台的环境中查询，并核对数据库配置。"
+        value = {**filters, "job_status": "storage_unavailable", "message": message}
+        print(dump(value) if args.json else message)
+        return 1
+
+    value = push_archive(**filters)
+    if value is None:
+        if args.date:
+            message = f"未找到 {args.date}（北京时间报告日）符合条件的美股大盘任务。"
+        elif args.session:
+            message = f"未找到使用 {args.session}（美股收盘日）日线的已归档美股大盘报告。"
+        else:
+            message = "当前数据库没有符合条件的美股大盘任务。"
+        latest = saved(report_type=args.report)
+        value = {**filters, "job_status": "not_found", "message": message}
+        if latest:
+            value["latest_report"] = {key: latest.get(key) for key in ("local_date", "as_of_session")}
+        if args.json:
+            print(dump(value))
+        else:
+            print(message)
+            if latest:
+                print(f"最近已归档报告日 {latest['local_date']}（北京时间） · 美股收盘日 {latest['as_of_session']}")
+        return 1
+
+    delivery = value["delivery"]
+    card = delivery.get("card")
+    status = value["delivery_status"]
+    job_status = value["job_status"]
+    status_text = {"sent":"飞书已接收", "failed":"发送失败", "unknown":"发送结果未知，请核对群消息",
+                   "sending":"发送中，尚未确认接收", "skipped_window":"投递窗口结束或已停用",
+                   "disabled":"飞书推送已关闭",
+                   "not_attempted":"未记录投递尝试"}.get(status, status)
+    value["delivery_status_text"] = status_text
+    if not card:
+        if job_status == "queued":
+            value["message"] = "任务排队中，尚无飞书卡片。"
+        elif job_status == "running":
+            value["message"] = "任务执行中，当前尚无飞书卡片。"
+        elif job_status == "failed":
+            value["message"] = "大盘任务执行失败，没有保存飞书卡片。"
+        elif value["report_archived"]:
+            value["message"] = "报告已归档，但没有保存飞书卡片。"
+        else:
+            value["message"] = "任务已结束，数据库中没有该次报告或飞书卡片。"
+    if args.json:
+        print(dump(value))
+    else:
+        print(f"美股大盘推送 · {value['local_date'] or '日期未知'}（北京时间） · {status_text}")
+        if value["as_of_session"]:
+            print(f"美股收盘日 {value['as_of_session']}")
+        if delivery.get("message"):
+            print(delivery["message"])
+        if card:
+            _show_market_card(card, as_json=False)
+        else:
+            print(value["message"])
+            if value["job_message"]:
+                print(value["job_message"])
+    return 0 if card else 1
+
+
 def main(argv=None):
     parser = ChineseParser(description="查看系统内每日盘后任务；实际执行依赖单进程后台服务常驻。",add_help=False)
     parser.add_argument("-h","--help",action="help",help="查看中文说明")
-    parser.add_argument("action",choices=("status","plan","tick","leaders","fetch-leaders","market-brief","holdings-brief","deepseek-check"),nargs="?",default="status",
-        help="status查看计划状态；plan查看指定日的飞书清单；leaders查看榜单；fetch-leaders立即取榜；market-brief大盘报告；holdings-brief持仓复盘；deepseek-check检查鉴权；tick只入队")
+    parser.add_argument("action",choices=("status","plan","tick","leaders","fetch-leaders","market-brief","market-push","holdings-brief","deepseek-check"),nargs="?",default="status",
+        help="status查看计划状态；plan查看指定日的飞书清单；leaders查看榜单；fetch-leaders立即取榜；market-brief大盘报告；market-push即时生成美股大盘飞书卡片；holdings-brief持仓复盘；deepseek-check检查鉴权；tick只入队")
     parser.add_argument("--json",action="store_true",help="输出完整状态JSON，不含凭据")
     parser.add_argument("--date", metavar="YYYY-MM-DD",
-        help="榜单用美东交易日，飞书清单和复盘用北京时间日期；plan 默认明天")
-    parser.add_argument("--report",choices=("daily","monday","weekly"),help="仅筛选大盘报告类型，默认展示最新一份")
+        help="榜单用美东交易日；飞书清单、大盘报告和持仓复盘用北京时间日期；plan 默认明天")
+    parser.add_argument("--archived", action="store_true", help="market-push 改为查看已保存的飞书卡片与投递状态")
+    parser.add_argument("--session", metavar="YYYY-MM-DD", help="market-push --archived 按报告采用的美股收盘日查询")
+    parser.add_argument("--report",choices=("daily","monday","weekly"),help="指定生成或筛选的大盘报告类型")
     parser.add_argument("--preview",action="store_true",help="即时预览；大盘可能更新行情并调用模型，持仓只读缓存")
     parser.add_argument("--card",action="store_true",help="用新版飞书卡片展示大盘简报")
     args = parser.parse_args(argv)
-    if args.report and args.action!="market-brief":
-        parser.error("--report 只适用于 market-brief")
+    if args.report and args.action not in ("market-brief","market-push"):
+        parser.error("--report 只适用于 market-brief 或 market-push")
     if args.card and args.action!="market-brief":
         parser.error("--card 只适用于 market-brief")
     if args.preview and (args.action not in ("market-brief","holdings-brief") or args.report or args.date):
         parser.error("--preview 只适用于即时大盘报告或持仓复盘，请去掉 --date 和 --report")
     if args.date is not None:
-        if args.action not in ("plan","leaders","fetch-leaders","market-brief","holdings-brief"):
+        if args.action not in ("plan","leaders","fetch-leaders","market-brief","market-push","holdings-brief"):
             parser.error("--date 只适用于飞书清单、榜单、大盘报告或持仓复盘")
+    if args.archived and args.action != "market-push":
+        parser.error("--archived 只适用于 market-push")
+    if args.session is not None and (not args.archived or args.date is not None):
+        parser.error("--session 需要 market-push --archived，不能与 --date 一起使用")
+    for option, value in (("--date", args.date), ("--session", args.session)):
+        if value is None:
+            continue
         try:
-            if date.fromisoformat(args.date).isoformat() != args.date:
+            if date.fromisoformat(value).isoformat() != value:
                 raise ValueError
         except ValueError:
-            parser.error("--date 须为有效的 YYYY-MM-DD 日期")
+            parser.error(f"{option} 须为有效的 YYYY-MM-DD 日期")
     configure_console_logging()
     try:
         if args.action=="deepseek-check":
@@ -59,6 +155,15 @@ def main(argv=None):
                 return 1
             print(dump(value) if args.json else render(value))
             return 0
+        if args.action == "market-push":
+            if args.archived:
+                return _archived_market_push(args)
+            from .market_brief import _card, preview
+            from .store import initialize
+            initialize()
+            report = preview(local_date=args.date, report_type=args.report)
+            _show_market_card(_card(report), as_json=args.json)
+            return 0
         if args.action=="market-brief":
             from .cli_helpers import storage_ready
             from .market_brief import _card, preview, render, saved
@@ -72,11 +177,7 @@ def main(argv=None):
                 print("尚无符合条件的大盘报告，请等待后台生成。")
                 return 1
             if args.card:
-                from .notification_cards import card_text
-                card = _card(value)
-                header = card["header"]
-                print(dump(card) if args.json else "\n\n".join([
-                    header["title"]["content"]+"\n"+header["subtitle"]["content"], *card_text(card)]))
+                _show_market_card(_card(value), as_json=args.json)
             else:
                 print(dump(value) if args.json else render(value))
             return 0
@@ -140,11 +241,15 @@ def main(argv=None):
                 cfg=value["policy"]
                 print(f"盘后计划 · {'已启用' if cfg['enabled'] else '已停用'} · {cfg['timezone']}")
                 print(f"开始日期{cfg['start_date']}；行情{cfg['market_time']}；买点/飞书{cfg['signal_time']}；补跑截止{cfg['catch_up_until']}")
+                if cfg["futu_heat_enabled"]:
+                    heat_mode = "有新增时发飞书" if cfg["futu_heat_feishu_enabled"] else "仅更新关注池"
+                    print(f"富途热榜：每天 {cfg['market_time']} 起 · {heat_mode}")
                 if cfg["cn_enabled"]:
                     cn = value["cn"]
+                    cn_morning = (f"{cfg['cn_push_time']} 起处理飞书，{cfg['cn_push_until']} 停止补发"
+                                  if cfg["cn_feishu_enabled"] else f"{cfg['cn_push_time']} 起生成本地复盘，自动推送已暂停")
                     print(f"A 股 · 北京时间交易日 {cfg['cn_market_time']} 更新日线，"
-                          f"{cfg['cn_scan_time']} 扫描上个交易日，{cfg['cn_push_time']} 开始推送，"
-                          f"{cfg['cn_push_until']} 停止补发")
+                          f"{cfg['cn_scan_time']} 扫描上个交易日，{cn_morning}")
                     if cn.get("message"):
                         print(cn["message"])
                 if cfg["weekly_valuation_enabled"]:
@@ -177,7 +282,7 @@ def main(argv=None):
         if args.action=="fetch-leaders":
             logger.error("未取得目标交易日的完整榜单：%s",failure_detail(exc)["message"])
             return 1
-        if args.action=="market-brief":
+        if args.action in ("market-brief","market-push"):
             logger.error("大盘报告未取得：%s",failure_detail(exc)["message"])
             return 1
         if args.action=="holdings-brief":

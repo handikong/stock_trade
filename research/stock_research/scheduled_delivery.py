@@ -24,11 +24,14 @@ REASONS = {
     "NO_BUYS":"没有有效买点", "NO_ADDITIONS":"热榜没有新增股票", "NO_HOLDINGS":"没有登记持仓",
     "DISABLED":"配置已关闭，未发飞书", "SKIPPED_WINDOW":"已过处理窗口或任务已停用",
     "SKIPPED_SCHEDULE_WINDOW":"已过处理窗口或任务已停用", "NO_VALID_SCAN":"没有有效扫描结果",
+    "SKIPPED_MARKET_RED":"SPY 日线动能偏弱，暂停个股买点推送",
+    "SKIPPED_MARKET_UNKNOWN":"SPY 日线动能待确认，暂停个股买点推送",
     "SKIPPED_FAILED":"此前发送失败，自动任务不重发", "SKIPPED_UNKNOWN":"此前结果未知，自动任务不重发",
     "DEFERRED_LIMIT":"达到单轮消息上限", "SENDING":"已开始投递，尚无接收确认",
 }
 STATUS_ALIASES = {"已发送":"SENT", "发送中":"SENDING", "结果未知":"UNKNOWN", "失败":"FAILED", "跳过":"SKIPPED"}
 WARNING = {"FAILED", "UNKNOWN", "NOT_CONFIGURED", "NO_VALID_SCAN", "NO_DATA", "NOT_ATTEMPTED",
+           "SKIPPED_MARKET_UNKNOWN",
            "SKIPPED_FAILED", "SKIPPED_UNKNOWN", "SKIPPED_WINDOW", "SKIPPED_SCHEDULE_WINDOW", "SKIPPED_CHANGED",
            "SKIPPED_STALE", "SKIPPED_STALE_AFTER_RESEARCH", "DEFERRED_LIMIT", "MISSED", "WINDOW_ELAPSED"}
 
@@ -54,7 +57,8 @@ def plan(day, cfg):
 
     kinds = post_close.KINDS
     if day_key >= cfg.start_date and cfg.futu_heat_enabled:
-        add(kinds["heat"],"heat",post_close._job_id("heat",day_key),at(cfg.market_time),at(cfg.catch_up_until),"热榜有新增股票")
+        add(kinds["heat"],"heat",post_close._job_id("heat",day_key),at(cfg.market_time),at(cfg.catch_up_until),
+            "热榜有新增股票",enabled=cfg.futu_heat_feishu_enabled)
 
     zone = ZoneInfo(cfg.timezone)
     for offset in (-1, 0, 1):
@@ -83,11 +87,13 @@ def plan(day, cfg):
         job_id = cn_post_close._id("morning",day_key,target)
         dependency = cn_post_close._id("scan",day_key,target)
         cn_market = cfg.cn_market_brief_feishu_enabled
-        add(kind,"signals",job_id,start,end,f"A 股 {target} 盘前扫描结束且有有效买点",dependency=dependency)
+        add(kind,"signals",job_id,start,end,f"A 股 {target} 盘前扫描结束且有有效买点",
+            enabled=cfg.cn_feishu_enabled,dependency=dependency)
         add(kind,"holdings",job_id,start,end,"盘前扫描结束且有登记持仓",
-            enabled=cfg.holdings_brief_enabled and cfg.holdings_brief_feishu_enabled,dependency=dependency)
+            enabled=cfg.cn_feishu_enabled and cfg.holdings_brief_enabled and cfg.holdings_brief_feishu_enabled,dependency=dependency)
         add(kind,"market",job_id,start,end,"盘前扫描结束且有有效大盘数据",
-            enabled=cfg.market_brief_enabled and (cfg.market_brief_feishu_enabled if cn_market is None else cn_market),
+            enabled=cfg.cn_feishu_enabled and cfg.market_brief_enabled
+            and (cfg.market_brief_feishu_enabled if cn_market is None else cn_market),
             dependency=dependency)
     return sorted(rows,key=lambda row:row["start"])
 

@@ -99,15 +99,15 @@ bash update.sh
 
 | 时间 | 任务 |
 | --- | --- |
-| 每日 06:00 起 | 更新富途热榜，关注池有新增时推送。 |
+| 每日 06:00 起 | 更新富途热榜及关注池，仅保存同步结果。 |
 | 有新美股收盘的日期 06:00 起 | 更新关注股完整日线。 |
-| 有新美股收盘的日期 07:00 起 | 等日线任务结束后扫描，发现有效买点时推送。 |
-| 周一至周六 07:00 起 | 美股周一开盘计划、周二至周五日报、周六周报，默认发送飞书。用 `market_brief_feishu_enabled` 控制。 |
+| 有新美股收盘的日期 08:00 起 | 等日线任务结束后扫描，SPY 动能允许且有有效买点时推送。 |
+| 周一至周六 08:00 起 | 美股周一开盘计划、周二至周五日报、周六周报，默认发送飞书。用 `market_brief_feishu_enabled` 控制。 |
 | 周一至周五 08:00 起 | 复盘已登记持仓并推送。 |
 | 周六 08:00 起 | 更新关注股估值，等待同日较早任务完成。 |
 | A 股交易日 15:35 起 | 更新收息关注池、人民币持仓和大盘基准日线。 |
 | A 股交易日 08:00 起 | 准备上个交易日行情并扫描两套买点策略。 |
-| A 股交易日 09:00 起 | 扫描完成后推送有效买点、持仓复盘和已启用的大盘简报，09:30 停止补发。 |
+| A 股交易日 09:00 起 | 扫描完成后生成本地持仓复盘和大盘简报。A 股自动飞书推送暂停。 |
 | 周六 07:00／08:00 起 | A 股生成大盘周报、更新关注股估值。 |
 
 盘后任务配置见 [post-close-schedule.json](config/post-close-schedule.json)。[A 股任务与验收](docs/49-cn-sources.md) · [美股盘中提醒配置](config/intraday-policy.json)
@@ -123,6 +123,8 @@ bash update.sh
 .venv/bin/python -m stock_research.schedule_cli status
 .venv/bin/python -m stock_research.schedule_cli plan
 .venv/bin/python -m stock_research.schedule_cli market-brief
+# 即时生成美股大盘飞书卡片，在终端预览
+.venv/bin/python -m stock_research.schedule_cli market-push
 
 # 预览测试卡；第二条实际发送一条测试消息
 .venv/bin/stock-notify test
