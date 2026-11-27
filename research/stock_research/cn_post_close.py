@@ -92,12 +92,18 @@ def _refresh(job, result, allowed, checkpoint):
             continue
         try:
             security = security_for(code,create=True)
-            market.refresh_market(security.id,region="CN")
+            refreshed = market.refresh_market(security.id,region="CN")
             with Session() as session:
-                cache = market.cache_state(latest(session,security.id,market.CN_SNAPSHOT_KIND),"CN")
-            if cache["state"]!="fresh" or cache.get("last_complete_session")!=target:
+                cache = market.cache_state(latest(session,security.id,market.CN_SNAPSHOT_KIND),"CN",
+                                           history_start=f"{target[:4]}-01-01")
+            if cache.get("last_complete_session")!=target:
                 raise ValueError("目标收盘行情尚未齐全")
+            if cache["state"]!="fresh":
+                raise ValueError("目标收盘已取得，策略所需日线尚未齐全 · " + cache["message"])
             item = {"symbol":code,"status":"ready"}
+            if rejected := refreshed.get("rejected_ohlc"):
+                item["rejected_ohlc_dates"] = sorted(rejected)
+                logger.info("%s 目标日线可用，已隔离策略窗口之外的历史 OHLC 异常：%s", code, "、".join(sorted(rejected)))
         except Exception as exc:
             message = failure_detail(exc)["message"]
             item = {"symbol":code,"status":"unavailable","message":message}

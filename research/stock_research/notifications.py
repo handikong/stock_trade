@@ -87,7 +87,8 @@ def _still_current(item, region="US"):
         source = latest(session, security.id, market.snapshot_kind(region)) if security else None
         old = session.get(Snapshot, item["market_id"])
         trend = session.get(Snapshot, evaluation["source_trend_id"])
-        if source is None or old is None or market.cache_state(source,region)["state"] != "fresh":
+        if (source is None or old is None
+                or market.cache_state(source,region,history_start=item.get("history_start"))["state"] != "fresh"):
             return False
         if trend is None or trend.payload.get("algorithm") != futu_macd.ALGORITHM:
             return False

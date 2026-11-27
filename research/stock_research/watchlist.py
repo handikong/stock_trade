@@ -180,9 +180,9 @@ def _one_symbol(symbol, *, start, history_start, end, expected_session, historic
         available_end = last_bar["date"]
         if region=="CN" and not last_bar.get("volume"):
             warnings.append({"message":"目标日无成交量，未确认可推送买点"})
-        market_state = market.cache_state(source,region)
     display_start = start or available_end
     seed = history_start or f"{display_start[:4]}-01-01"
+    market_state = market.cache_state(source,region,history_start=seed)
     if seed > display_start or display_start > end:
         raise ValueError("需要满足预热起点≤展示起点≤截止日期")
     report = futu_macd.evaluate_timeline(security.id, history_start=seed, start=display_start,
