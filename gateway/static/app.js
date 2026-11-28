@@ -1,5 +1,6 @@
 import {connectPortfolio} from './portfolio.js?v=trade-history-3';
 import {connectEquity} from './equity.js?v=20261110-live-equity';
+import {connectAllocation} from './allocation.js?v=1';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -30,6 +31,11 @@ const paths = {
 const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.info}</svg>`;
 const badge = (label, kind = '') => `<span class="badge ${kind}">${esc(label)}</span>`;
 const palette = ['#558d88','#627fa5','#9280ad','#c29765','#75959c','#b67d81','#808f69'];
+const allocationTemplate = $('#holdings-allocation-template');
+const updateAllocation = {
+  US:connectAllocation($('#allocation-content'),allocationTemplate,palette,pct),
+  CN:connectAllocation($('#cn-allocation-content'),allocationTemplate,palette,pct),
+};
 function icons(root = document) { root.querySelectorAll('[data-icon]').forEach(node => { node.innerHTML = icon(node.dataset.icon); }); }
 function empty(title, description, button = '', small = false) {
   return `<div class="empty-state ${small ? 'small' : ''}"><div class="empty-icon">${icon('wallet')}</div><h3>${esc(title)}</h3><p>${esc(description)}</p>${button}</div>`;
@@ -39,6 +45,9 @@ function table(headers, rows, numeric = []) {
 }
 function stock(code, name = '', index = 0) {
   return `<div class="stock-cell"><span class="stock-avatar" style="color:${palette[index % palette.length]}">${esc(code.slice(0,2))}</span><div><a class="stock-link" href="#/research?symbol=${encodeURIComponent(code)}">${esc(code)}</a><span class="stock-name">${esc(name && name !== code ? name : '美股 · USD')}</span></div></div>`;
+}
+function holdingResearchAction(position, market) {
+  return `<button type="button" class="text-button holding-research-action" data-holding-research="${esc(position.id)}" data-market="${market}" aria-haspopup="dialog" aria-controls="holding-research-dialog" aria-label="股票评估：${esc(position.symbol)}">股票评估</button>`;
 }
 const state = {page:'holdings',symbol:'',report:null,workspace:null,timezone:'Asia/Shanghai',generation:0,workspaceGeneration:0,
   positions:new Map(),editPosition:null,pendingRemoval:null,jobs:new Map(),valuationEdit:null,booting:false,connected:false};
@@ -85,6 +94,15 @@ function updateBusy() {
 function metric(label, value, note = '', valueTone = '', currency = false) {
   return `<div class="metric"><span>${esc(label)}</span><strong class="${valueTone}">${currency && value !== '—' ? '<small>USD</small>' : ''}${esc(value)}</strong><p>${esc(note)}</p></div>`;
 }
+function holdingReviewCell(review) {
+  if (!review) return badge('待复盘');
+  const theme = {risk:'negative',watch:'caution',positive:'positive'}[review.tone] || '';
+  const date = review.as_of_session ? `<span class="subline">${esc(review.as_of_session)} 收盘${review.is_current ? '' : ' · 历史复盘'}</span>` : '';
+  return `<div class="holding-review-cell">${badge(review.label,theme)}${date}
+    <p><strong>技术面</strong> ${esc(review.technical)}</p>
+    <p><strong>基本面</strong> ${esc(review.fundamental)}</p>
+    ${review.reason ? `<details><summary>查看复盘依据</summary><p>${esc(review.reason)}</p></details>` : ''}</div>`;
+}
 function renderHoldings() {
   const data = state.workspace.holdings, s = data.summary;
   state.positions = new Map(data.items.map(r => [r.id,r]));
@@ -93,13 +111,14 @@ function renderHoldings() {
   if (!data.items.length) {
     $('#positions-content').innerHTML = empty('记录你的第一笔持仓','输入股票、数量与成本均价，建立属于自己的持仓总览。',`<button class="secondary" data-add-position>${icon('plus')}添加持仓</button>`);
   } else {
-    $('#positions-content').innerHTML = table(['股票','持股数量','成本均价','价格','持仓市值','今日盈亏','浮动盈亏','操作'],data.items.map((r,i) => [
+    $('#positions-content').innerHTML = table(['股票','持股数量','成本均价','价格','持仓市值','今日盈亏','浮动盈亏','持仓复盘','操作'],data.items.map((r,i) => [
       stock(r.symbol,r.name,i),num(r.quantity,6),num(r.average_cost),
       `<strong data-holding-price="${esc(r.id)}"></strong>`,
       '<span data-holding-field="market"></span><span class="subline" data-holding-field="market-note" hidden></span>',
       '<span data-holding-field="day-pnl"></span><span class="subline" data-holding-field="day-return"></span>',
       '<span data-holding-field="pnl"></span><span class="subline" data-holding-field="return"></span>',
-      `<div class="row-actions"><button class="text-button" data-trade-position="${esc(r.id)}" data-side="buy">登记加仓</button><button class="text-button remove" data-trade-position="${esc(r.id)}">登记卖出</button><button class="text-button" data-edit-position="${esc(r.id)}">编辑</button><button class="text-button remove" data-remove-position="${esc(r.id)}">移除</button></div>`
+      holdingReviewCell(r.review),
+      `<div class="row-actions">${holdingResearchAction(r,'US')}<button class="text-button" data-trade-position="${esc(r.id)}" data-side="buy">登记加仓</button><button class="text-button remove" data-trade-position="${esc(r.id)}">登记卖出</button><button class="text-button" data-edit-position="${esc(r.id)}">编辑</button><button class="text-button remove" data-remove-position="${esc(r.id)}">移除</button></div>`
     ]),[1,2,3,4,5,6]);
   }
   renderIntraday();
@@ -123,13 +142,7 @@ function renderHoldingTotals(holdings, live, liveCount) {
     equity:liveAligned && !cashPending ? live.equity?.value : null,
     reason:cashPending ? '等待更新后的现金同步' : live.equity?.reason} : null);
   portfolio.setPrincipal(live && s.count ? (liveAligned && !cashPending ? live.equity?.principal : null) : closeAccount?.principal,Boolean(live && s.count));
-  if (live ? !total : !s.complete) {
-    const detail = s.count ? `等待完整${source}报价后显示市值构成。` : '持仓构成会在这里展示。';
-    $('#allocation-content').innerHTML = empty(s.count ? '行情尚未齐全' : '等待添加持仓',detail, '', true);
-  } else {
-    const rows = holdings.items.map(r => ({symbol:r.symbol,weight:live ? live.items[r.symbol].weight : r.weight}));
-    $('#allocation-content').innerHTML = `<div class="allocation-body"><div class="allocation-bar" aria-hidden="true">${rows.map((r,i) => `<span style="flex:${Math.max(0,Number(r.weight))};background:${palette[i % palette.length]}"></span>`).join('')}</div>${rows.map((r,i) => `<div class="allocation-row"><i style="background:${palette[i % palette.length]}" aria-hidden="true"></i><strong>${esc(r.symbol)}</strong><span>${pct(r.weight)}</span></div>`).join('')}<p class="allocation-note">按${source}市值计算持仓占比，现金单独统计。</p></div>`;
-  }
+  updateAllocation.US(holdings.items,{ready:live ? Boolean(total) : s.complete,source,liveWeights:live?.items});
 }
 function renderIntraday() {
   const data = liveHoldings;
@@ -262,11 +275,16 @@ async function syncUsHoldings() {
 }
 
 function renderWeeklyValuation(view) {
-  const {eps, forward_pe:pe, attempt, scenarios, corrected_at:corrected} = view;
+  const {eps, attempt, scenarios, corrected_at:corrected} = view;
+  const pe = view.forward_pe || view.quarterly_forward_pe;
+  const currency = view.currency || eps?.currency_per_share || 'USD';
+  const epsValues = [eps?.low,eps?.mean,eps?.high];
+  const peValues = [pe?.p25,pe?.p50,pe?.p75];
   const grid = scenarios.length ? `<div class="scenario-grid">${scenarios.map((row,i) =>
-    `<div class="scenario ${i === 1 ? 'base' : ''}"><span>${esc(row.name)}</span><strong>${num(row.price)} USD</strong><p>EPS ${num(row.eps,4)} × PE ${num(row.pe)}</p></div>`).join('')}</div>` : '';
+    `<div class="scenario ${i === 1 ? 'base' : ''}"><span>${esc(row.name)}</span><strong>${num(row.price)} ${esc(currency)}</strong><p>EPS ${num(row.eps ?? epsValues[i],4)} × PE ${num(row.pe ?? peValues[i])}</p></div>`).join('')}</div>` : '';
   const note = [
     attempt && `Stock Analysis · 最近尝试 ${attempt.date}（北京时间）${view.stale ? ' · 含一周前资料' : ''}`,
+    !attempt && view.as_of && `估值日期 ${view.as_of}${view.stale ? ' · 含旧数据' : ''}`,
     corrected && `含网页更正 · ${when(corrected)}`,
     eps && `财年截至 ${eps.period_end} · 三档 EPS ${num(eps.low,4)} / ${num(eps.mean,4)} / ${num(eps.high,4)} ${eps.currency_per_share}${eps.fetched_at ? ' · 源数据 ' + when(eps.fetched_at) : ''}`,
     pe && `Forward PE ${num(pe.p25)} / ${num(pe.p50)} / ${num(pe.p75)}${pe.sample_count != null ? ' · 源表样本 ' + pe.sample_count : ''}${pe.fetched_at ? ' · 源数据 ' + when(pe.fetched_at) : ''}`,
@@ -275,19 +293,20 @@ function renderWeeklyValuation(view) {
   ].filter(Boolean).map(line => `<p class="inline-note">${esc(line)}</p>`).join('');
   return grid + note;
 }
-function zoneCard(z) {
+function zoneCard(z, digits = 2) {
   const quoted = z.quote_low != null && z.quote_high != null, low = quoted ? z.quote_low : z.low, high = quoted ? z.quote_high : z.high;
   const reasons = [...(z.strength_reasons || []),...(z.weakness_reasons || [])];
-  return `<article class="level"><div class="level-top"><strong class="level-price">${num(low)} — ${num(high)}</strong>${badge(z.strength_label || z.strength || '待核对',z.strength === 'strong' ? 'positive' : z.role_status !== 'confirmed' ? 'caution' : '')}</div><p>${quoted ? '报价尺度' : '技术调整价 · 不直接等同报价'} · ${z.role_status === 'confirmed' ? '角色已确认' : '角色待确认'}</p>${reasons.length ? `<details><summary>查看技术依据</summary>${reasons.map(r => `<p>${esc(r)}</p>`).join('')}</details>` : ''}</article>`;
+  return `<article class="level"><div class="level-top"><strong class="level-price">${num(low,digits)} — ${num(high,digits)}</strong>${badge(z.strength_label || z.strength || '待核对',z.strength === 'strong' ? 'positive' : z.role_status !== 'confirmed' ? 'caution' : '')}</div><p>${quoted ? '报价尺度' : '技术调整价 · 不直接等同报价'} · ${z.role_status === 'confirmed' ? '角色已确认' : '角色待确认'}</p>${reasons.length ? `<details><summary>查看技术依据</summary>${reasons.map(r => `<p>${esc(r)}</p>`).join('')}</details>` : ''}</article>`;
 }
 function renderTechnical(report) {
   const t = report.market?.technical;
   if (!t) return empty('尚无技术结果','首次查询需要获取日线，可点击“更新行情”。','',true);
   if (t.stale || report.cache.state !== 'fresh' || t.status !== 'ready') return `<div class="notice">${esc(t.message || '行情或技术结果需要更新，当前不发布旧支撑压力。')}</div>`;
   const zones = t.zones || [];
-  let html = `<div class="technical-grid">${[['support','支撑区间','support'],['resistance','压力区间','resistance']].map(([kind,label,cls]) => `<div><h3 class="level-heading ${cls}">${icon(kind === 'support' ? 'pie' : 'radar')}${label}</h3>${zones.filter(z => z.kind === kind).slice(0,4).map(zoneCard).join('') || '<p class="inline-note">尚未形成可展示的区间，不补造价位。</p>'}</div>`).join('')}</div>`;
+  const showZone = zone => zoneCard(zone,report.profile.currency === 'CNY' ? 3 : 2);
+  let html = `<div class="technical-grid">${[['support','支撑区间','support'],['resistance','压力区间','resistance']].map(([kind,label,cls]) => `<div><h3 class="level-heading ${cls}">${icon(kind === 'support' ? 'pie' : 'radar')}${label}</h3>${zones.filter(z => z.kind === kind).slice(0,4).map(showZone).join('') || '<p class="inline-note">尚未形成可展示的区间，不补造价位。</p>'}</div>`).join('')}</div>`;
   const inside = zones.filter(z => z.kind === 'inside');
-  if (inside.length) html += `<details class="inline-note"><summary>现价所在区间 · 方向待确认</summary>${inside.map(zoneCard).join('')}</details>`;
+  if (inside.length) html += `<details class="inline-note"><summary>现价所在区间 · 方向待确认</summary>${inside.map(showZone).join('')}</details>`;
   return html;
 }
 function renderCombined(report) {
@@ -301,6 +320,13 @@ function renderCombined(report) {
   }).join('');
   return html || '<p class="inline-note">资料齐全后显示每个区间与估值的配合情况，原技术强弱保持独立。</p>';
 }
+function researchMetrics(report) {
+  const {market, cache, profile, automatic_valuation_reference:valuation} = report;
+  return metric('最近完整日收盘',num(market?.last_price,profile.currency === 'CNY' ? 3 : 2),`${market?.last_complete_session || '尚无行情'} · ${profile.currency || '币种待确认'}`)
+    + metric('行情状态',({fresh:'有效',stale:'待更新',missing:'未获取',unknown:'待核对'})[cache.state] || '待核对',market?.fetched_at ? `取得 ${when(market.fetched_at)}` : '尚无更新记录')
+    + metric('估值状态',valuation ? (valuation.scenarios.length ? '可试算' : '待补齐') : '不适用',valuation?.corrected_at ? '含网页更正' : valuation ? '周六自动更新' : '');
+}
+
 function renderResearch() {
   const r = state.report;
   if (!r) return;
@@ -309,9 +335,7 @@ function renderResearch() {
   $('#company-type').textContent = ({EQUITY:'股票',ETF:'ETF',MUTUALFUND:'基金'})[r.profile.type] || '类型待确认';
   $('#company-avatar').textContent = r.symbol.slice(0,2); $('#research-symbol').value = r.symbol;
   const valuation = r.automatic_valuation_reference;
-  $('#research-metrics').innerHTML = metric('最近完整日收盘',num(r.market?.last_price),`${r.market?.last_complete_session || '尚无行情'} · ${r.profile.currency || '币种待确认'}`)
-    + metric('行情状态',({fresh:'有效',stale:'待更新',missing:'未获取',unknown:'待核对'})[r.cache.state] || '待核对',r.market?.fetched_at ? `取得 ${when(r.market.fetched_at)}` : '仅后台获取K线')
-    + metric('估值状态',valuation ? (valuation.scenarios.length ? '可试算' : '待补齐') : '不适用',valuation?.corrected_at ? '含网页更正' : '周六自动更新');
+  $('#research-metrics').innerHTML = researchMetrics(r);
   $('#valuation-content').innerHTML = valuation ? renderWeeklyValuation(valuation)
     : '<p class="inline-note">基金不套用公司EPS估值，可继续查看技术支撑压力。</p>';
   $('#valuation-jump').hidden = !valuation;
@@ -319,6 +343,50 @@ function renderResearch() {
   $('#combined-content').innerHTML = renderCombined(r);
   updateBusy();
   window.dispatchEvent(new Event('portfolio:research'));
+}
+
+const holdingResearchDialog = $('#holding-research-dialog');
+let holdingResearchRequest;
+holdingResearchDialog.addEventListener('close', () => {
+  if (!holdingResearchDialog.open) holdingResearchRequest?.abort();
+});
+
+async function openHoldingResearch(position, market) {
+  holdingResearchRequest?.abort();
+  const request = new AbortController();
+  holdingResearchRequest = request;
+  const status = $('#holding-research-status');
+  const content = $('#holding-research-content');
+  $('#holding-research-title').textContent = `${position.symbol} · 个股研究`;
+  $('#holding-research-name').textContent = position.name && position.name !== position.symbol ? position.name : '';
+  status.textContent = '正在读取个股研究…';
+  status.classList.remove('loss');
+  content.replaceChildren();
+  content.setAttribute('aria-busy','true');
+  if (!holdingResearchDialog.open) holdingResearchDialog.showModal();
+  $('#holding-research-body').scrollTop = 0;
+  try {
+    const path = market === 'CN' ? '/cn/research/' : '/research/';
+    const report = await api(path + encodeURIComponent(position.symbol),{signal:request.signal});
+    if (request.signal.aborted || !holdingResearchDialog.open) return;
+    const valuation = report.automatic_valuation_reference;
+    const estimate = valuation ? renderWeeklyValuation(valuation)
+      : '<p class="inline-note">基金不适用公司 EPS 估值。</p>';
+    const technical = report.market?.technical ? renderTechnical(report)
+      : '<p class="inline-note">暂无技术区间，可在持仓列表更新行情后再查看。</p>';
+    content.innerHTML = `<div class="metric-strip research-metrics">${researchMetrics(report)}</div>
+      <section class="holding-research-section"><h3>前瞻估值参考</h3>${estimate}</section>
+      <section class="holding-research-section"><h3>支撑与压力</h3>${technical}</section>
+      ${report.fundamental_technical ? `<section class="holding-research-section"><h3>技术与估值配合</h3>${renderCombined(report)}</section>` : ''}`;
+    status.textContent = '';
+  } catch (error) {
+    if (!request.signal.aborted && holdingResearchDialog.open) {
+      status.textContent = error.message;
+      status.classList.add('loss');
+    }
+  } finally {
+    if (holdingResearchRequest === request) content.removeAttribute('aria-busy');
+  }
 }
 async function loadStock(code) {
   const ticket = ++state.generation;
@@ -497,6 +565,7 @@ async function loadCnHoldings({quiet = false} = {}) {
     cnHoldingsSnapshot = snapshot;
     const {items,summary} = view.holdings;
     cnPositions = new Map(items.map(row => [row.id,row]));
+    updateAllocation.CN(items,{ready:summary.complete,source:'收盘'});
     $('#cn-holding-count').textContent = summary.count;
     $('#cn-holdings-metrics').innerHTML =
       metric('持仓市值',!summary.count ? '¥0.00' : summary.complete ? `¥${num(summary.market_value)}` : '—',
@@ -505,13 +574,14 @@ async function loadCnHoldings({quiet = false} = {}) {
       + metric('浮动盈亏',signed(summary.count ? summary.unrealized_pnl : 0),!summary.count ? '当前无持仓' : summary.complete ? `相对成本 ${pct(summary.unrealized_return)} · CNY` : '等待完整有效报价',tone(summary.unrealized_pnl))
       + metric('持有标的',String(summary.count),'沪深股票与 ETF');
     content.innerHTML = items.length
-      ? table(['证券','数量（股或份）','成本均价 · CNY','收盘参考 · CNY','参考市值 · CNY','今日盈亏 · CNY','浮动盈亏 · CNY','操作'],items.map(row => [
+      ? table(['证券','数量（股或份）','成本均价 · CNY','收盘参考 · CNY','参考市值 · CNY','今日盈亏 · CNY','浮动盈亏 · CNY','持仓复盘','操作'],items.map(row => [
           `<strong class="mono">${esc(row.symbol)}</strong>${row.name ? `<span class="subline">${esc(row.name)}</span>` : ''}`,
           esc(row.quantity),esc(row.average_cost),cnQuote(row.quote),
           num(row.reference_market_value),
           `<span class="${tone(row.day_pnl)}">${signed(row.day_pnl)}</span><span class="subline">${pct(row.day_return)}</span>`,
           `<span class="${tone(row.unrealized_pnl)}">${signed(row.unrealized_pnl)}</span><span class="subline">${pct(row.unrealized_return)}</span>`,
-          `<div class="row-actions"><button type="button" class="text-button" data-trade-position="${esc(row.id)}" data-market="CN" data-side="buy">加仓</button><button type="button" class="text-button remove" data-trade-position="${esc(row.id)}" data-market="CN">登记卖出</button><button type="button" class="text-button" data-edit-cn-position="${esc(row.id)}" aria-label="编辑 ${esc(row.symbol)} 持仓">编辑</button><button type="button" class="text-button remove" data-remove-cn-position="${esc(row.id)}" aria-label="移除 ${esc(row.symbol)} 持仓">移除</button></div>`
+          holdingReviewCell(row.review),
+          `<div class="row-actions">${holdingResearchAction(row,'CN')}<button type="button" class="text-button" data-trade-position="${esc(row.id)}" data-market="CN" data-side="buy">加仓</button><button type="button" class="text-button remove" data-trade-position="${esc(row.id)}" data-market="CN">登记卖出</button><button type="button" class="text-button" data-edit-cn-position="${esc(row.id)}" aria-label="编辑 ${esc(row.symbol)} 持仓">编辑</button><button type="button" class="text-button remove" data-remove-cn-position="${esc(row.id)}" aria-label="移除 ${esc(row.symbol)} 持仓">移除</button></div>`
         ]),[1,2,3,4,5,6])
       : empty('还没有 A 股持仓','可以登记已经持有的沪深股票或 ETF。');
     updateBusy();
@@ -597,6 +667,7 @@ function route() {
     'cn-trade-history':'A 股交易记录',cn:'A 股收息关注池'};
   const next = Object.hasOwn(pages,page) ? page : 'holdings';
   const cn = isCnPage(next);
+  if (next !== state.page && holdingResearchDialog.open) holdingResearchDialog.close();
   if (cn !== isCnPage(state.page)) $('#workspace-job').hidden = true;
   ++state.generation;
   state.page = next;
@@ -888,6 +959,13 @@ document.addEventListener('click', event => {
   if (event.target.closest('[data-add-pool]')) { openPool(); return; }
   const opening = event.target.closest('[data-opening-trade]');
   if (opening) { openHoldingTrade(null,opening.dataset.openingTrade,'buy'); return; }
+  const research = event.target.closest('[data-holding-research]');
+  if (research) {
+    const market = research.dataset.market;
+    const position = (market === 'CN' ? cnPositions : state.positions).get(research.dataset.holdingResearch);
+    if (position) void openHoldingResearch(position,market);
+    return;
+  }
   const trade = event.target.closest('[data-trade-position]');
   if (trade) {
     const market = trade.dataset.market || 'US';

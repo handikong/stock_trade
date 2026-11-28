@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#20374c">
   <title>见微 · 持仓与研究</title>
-  <link rel="stylesheet" href="/style.css?v=trade-history-3">
-  <script type="module" src="/app.js?v=trade-history-3"></script>
+  <link rel="stylesheet" href="/style.css?v=allocation-review-1">
+  <script type="module" src="/app.js?v=allocation-review-1"></script>
 </head>
 <body>
   <a class="skip" href="#main">跳到主要内容</a>
@@ -49,13 +49,14 @@
           <div class="panel-heading"><div><h2>账户与风险额度</h2><p>按券商现金、持仓和大盘计算 · USD</p></div><button type="button" class="secondary compact" id="portfolio-account-open">填写账户</button></div>
           <div id="portfolio-account-content" class="panel-body" aria-live="polite">正在读取账户…</div>
         </section>
-        <div class="portfolio-grid">
-          <section class="panel positions-panel"><div class="panel-heading"><div><h2>持仓明细 <span id="positions-total" class="count-label"></span></h2><p>按你录入的数量与成本均价计算</p></div><button class="secondary compact" id="refresh-holdings"><span data-icon="refresh"></span>更新行情</button></div>
+        <section class="panel portfolio-section">
+          <div class="panel-heading"><div><h2>持仓构成</h2><p>按证券市值计算占比</p></div><span data-icon="pie"></span></div>
+          <div id="allocation-content"></div>
+        </section>
+        <section class="panel portfolio-section positions-panel"><div class="panel-heading"><div><h2>持仓明细 <span id="positions-total" class="count-label"></span></h2><p>按你录入的数量与成本均价计算</p></div><button class="secondary compact" id="refresh-holdings"><span data-icon="refresh"></span>更新行情</button></div>
             <div class="panel-body"><p id="intraday-state" class="inline-note" role="status" aria-atomic="true"></p><p id="intraday-summary" class="subline" hidden></p></div>
             <div id="positions-content" class="loading-state">正在读取持仓记录…</div>
-          </section>
-          <aside class="portfolio-aside"><section class="panel allocation-panel"><div class="panel-heading"><div><h2>持仓构成</h2><p>已录入股票的市值占比</p></div><span data-icon="pie"></span></div><div id="allocation-content"></div></section><section class="quiet-note"><span data-icon="info"></span><div><h3>从真实持仓开始</h3><p>添加或编辑这里的记录，不会下单，也不会自动改变扫描名单。</p><a href="#/watchlist">管理扫描名单 <span aria-hidden="true">↗</span></a></div></section></aside>
-        </div>
+        </section>
         <section class="panel portfolio-section">
           <div class="panel-heading"><div><h2>买入计划</h2><p>预留额度、分档检查与实际成交确认</p></div><button type="button" class="secondary compact" id="portfolio-reload">刷新风险</button></div>
           <div id="portfolio-plans-content" class="panel-body" aria-live="polite"></div>
@@ -102,6 +103,10 @@
             <p id="cn-equity-cash-note" class="inline-note">正在读取人民币现金记录…</p>
             <button class="secondary compact" type="button" id="cn-equity-cash-open" disabled>填写人民币现金</button>
           </div>
+        </section>
+        <section class="panel portfolio-section">
+          <div class="panel-heading"><div><h2>持仓构成</h2><p>按证券市值计算占比</p></div><span data-icon="pie"></span></div>
+          <div id="cn-allocation-content"></div>
         </section>
         <section class="panel portfolio-section">
           <div class="panel-heading"><div><h2>持仓明细</h2><p>按有效收盘和录入成本计算 · CNY</p></div><div class="portfolio-actions"><button type="button" class="text-button" id="reload-cn-holdings">重新读取</button><button type="button" class="secondary compact" id="refresh-cn-holdings" disabled><span data-icon="refresh"></span>更新行情</button></div></div>
@@ -171,6 +176,27 @@
     </main>
   </div>
 
+  <template id="holdings-allocation-template">
+    <p class="panel-body allocation-empty" data-allocation-empty>正在读取持仓占比…</p>
+    <div class="allocation-pie-layout" data-allocation-chart hidden>
+      <canvas width="420" height="420" aria-hidden="true"></canvas>
+      <div class="allocation-pie-data">
+        <p data-allocation-detail role="status"></p>
+        <div class="allocation-pie-legend" data-allocation-legend role="group" aria-label="选择持仓证券"></div>
+        <p class="subline" data-allocation-source></p>
+      </div>
+    </div>
+  </template>
+  <dialog id="holding-research-dialog" aria-labelledby="holding-research-title">
+    <div class="dialog-heading">
+      <div><h2 id="holding-research-title">个股研究</h2><p id="holding-research-name"></p></div>
+      <button type="button" class="icon-button" data-close-dialog aria-label="关闭个股研究" autofocus><span data-icon="close"></span></button>
+    </div>
+    <div id="holding-research-body" class="holding-research-body">
+      <p id="holding-research-status" role="status"></p>
+      <div id="holding-research-content"></div>
+    </div>
+  </dialog>
   <dialog id="equity-history" aria-labelledby="equity-history-title">
     <div class="dialog-heading">
       <h2 id="equity-history-title">账户净值走势</h2>

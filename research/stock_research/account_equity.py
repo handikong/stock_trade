@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import cn_holdings, market, portfolio, workspace
+from . import cn_holdings, holding_reviews, market, portfolio, workspace
 from .providers import failure_detail
 from .service import security_for
 from .store import AccountEquity, Job, ManualPosition, PortfolioAccount, Security, Session, digest, latest, now, stamp, uid
@@ -199,6 +199,7 @@ def overview(region):
 def holdings_overview(region):
     with Session() as session:
         holdings = (workspace if region=="US" else cn_holdings).read_holdings(session)
+        holding_reviews.attach(session, holdings, region)
         return {"holdings":holdings,"equity":_overview(session,region,holdings=holdings)}
 
 

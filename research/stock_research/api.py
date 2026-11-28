@@ -247,6 +247,12 @@ def cn_holdings_read():
     return cn_holdings.holdings()
 
 
+@app.get("/api/v1/cn/research/{symbol}")
+def cn_research_read(symbol: str):
+    from .cn_research import read_report
+    return read_report(symbol)
+
+
 @app.post("/api/v1/cn/holdings")
 def cn_position_add(p: ManualHoldingInput):
     return cn_holdings.save(p.model_dump())

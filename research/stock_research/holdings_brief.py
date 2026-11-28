@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import band_strategies, feishu, futu_macd, macd_arrow, market, market_conditions, portfolio, technical
+from . import band_strategies, feishu, futu_macd, holding_reviews, macd_arrow, market, market_conditions, portfolio, technical, weekly_valuation
 from .config import settings
 from .notification_cards import _price, _text
 from .providers import failure_detail
@@ -235,8 +235,17 @@ def prepare(day,target,*,warnings=None):
             except (ValueError,ArithmeticError,OSError) as exc:
                 action,reason,add = "unknown","当前资料无法完成评估，请核对行情和策略配置。",None
                 report["warnings"].append({"symbol":position.symbol,"message":failure_detail(exc)["message"]})
-            report["items"].append({"symbol":position.symbol,"price":str(item["price"]) if item["price"] is not None else None,
-                "source_market_id":item["id"],"technical":view,"protective_alerts":row["alerts"],"action":action,"reason":reason,"add":add})
+            security = session.get(Security, position.security_id)
+            is_fund = security and security.profile.get("type") in ("ETF", "MUTUALFUND")
+            try:
+                valuation = None if is_fund else weekly_valuation.read(session, position.security_id)
+                fundamental = holding_reviews.fundamentals(valuation, item["price"], "USD")
+            except (ValueError, ArithmeticError, KeyError, TypeError):
+                fundamental = {"state":"unknown","text":"估值资料需要核对"}
+            report["items"].append({"symbol":position.symbol,"position_id":position.id,"position_version":position.version,
+                "price":str(item["price"]) if item["price"] is not None else None,
+                "source_market_id":item["id"],"technical":view,"protective_alerts":row["alerts"],"action":action,"reason":reason,"add":add,
+                "fundamental":fundamental})
     order = {key:i for i,key in enumerate(ACTIONS)}
     report["items"].sort(key=lambda row:(order[row["action"]],row["symbol"]))
     return report
@@ -250,8 +259,10 @@ def _level(zone):
 
 def _detail(row):
     t = row["technical"]
+    fundamental = (row.get("fundamental") or {}).get("text")
     if not t:
-        return [f"收盘 {_price(row['price'])} · 技术资料待补",row["reason"]]
+        lines = [f"收盘 {_price(row['price'])} · 技术资料待补",row["reason"]]
+        return [*lines, "基本面 " + fundamental] if fundamental else lines
     lines = [f"收盘 {_price(row['price'])} · 近5日 {t['five_day_pct']:+.2f}% · {t['trend']}",
              f"支撑 {_level(t['support'])} ｜ 压力 {_level(t['resistance'])}",row["reason"]]
     tracked = [a for a in row["protective_alerts"] if a["state"] in ("跟踪中","预警","保护位已触及")]
@@ -261,6 +272,8 @@ def _detail(row):
     if row["add"]:
         add = row["add"]
         lines.append(f"加仓参考 {_price(add['price_low'])}–{_price(add['price_high'])} · 最多 {add['quantity']} 股 · 保护 {_price(add['stop'])}")
+    if fundamental:
+        lines.append("基本面 " + fundamental)
     return lines
 
 

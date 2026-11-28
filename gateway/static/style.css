@@ -131,6 +131,32 @@
 .equity-marker { fill:var(--surface); stroke:var(--accent); stroke-width:2; }
 
 #positions-content .row-actions, #cn-holdings-content .row-actions { flex-wrap:wrap; }
+.allocation-pie-layout { display:flex; flex-wrap:wrap; align-items:center; gap:18px 28px; padding:0 24px 22px; }
+.allocation-pie-layout[hidden] { display:none; }
+.allocation-pie-layout canvas { display:block; width:min(200px,100%); height:auto; aspect-ratio:1; cursor:pointer; }
+.allocation-pie-data { flex:1 1 220px; min-width:0; }
+.allocation-pie-data [data-allocation-detail] { margin-bottom:8px; font-weight:600; font-variant-numeric:tabular-nums; }
+.allocation-pie-legend { display:flex; flex-wrap:wrap; gap:6px; }
+.allocation-choice { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:5px 10px; background:var(--surface); border:1px solid var(--border); }
+.allocation-choice:hover, .allocation-choice[aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent); }
+.allocation-choice i { width:10px; height:10px; border-radius:50%; }
+.allocation-pie-data [data-allocation-source] { margin-top:8px; }
+.allocation-empty { color:var(--muted); font-size:13px; }
+.holding-review-cell { min-width:230px; width:260px; font-size:12px; line-height:1.65; }
+.holding-review-cell p { margin-top:5px; color:var(--muted); }
+.holding-review-cell p strong { color:var(--ink); }
+.holding-review-cell summary { color:var(--accent-hover); }
+.holding-research-action { color:var(--accent-hover); white-space:nowrap; }
+#holding-research-dialog { width:min(780px,calc(100vw - 24px)); padding:0; }
+#holding-research-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
+#holding-research-dialog .dialog-heading { flex:none; margin:0; padding:16px 20px; border-bottom:1px solid var(--border); }
+#holding-research-dialog .icon-button { flex:none; min-width:44px; min-height:44px; }
+#holding-research-name { color:var(--muted); font-size:13px; margin-top:4px; }
+#holding-research-name:empty, #holding-research-status:empty { display:none; }
+.holding-research-body { min-height:0; overflow:auto; padding:20px; }
+.holding-research-body .research-metrics { margin-bottom:18px; }
+.holding-research-section { padding-block:14px; border-top:1px solid var(--border); }
+.holding-research-section > h3 { margin-bottom:12px; font-size:15px; }
 #holding-trade-dialog input[type="checkbox"] { vertical-align:middle; margin-right:6px; }
 
 .trade-history-filters { align-items:end; border-radius:var(--radius) var(--radius) 0 0; }

@@ -86,6 +86,7 @@ def market_report(day, target, report_type):
 
 
 def holdings_report(day, target, scan):
+    from . import cn_research, holding_reviews
     parameters, strategies = futu_macd.policy(), band_strategies.policy()
     context = {"target":target,"cfg":portfolio_risk.policy(),"shortened":set()}
     buys = {row["symbol"] for row in scan.get("results",[]) if any(
@@ -94,10 +95,11 @@ def holdings_report(day, target, scan):
     with Session() as session:
         positions = cn_holdings.positions(session)
         symbols = [row.symbol for row in positions]
-        securities = {row.symbol:row.id for row in session.scalars(select(Security).where(Security.symbol.in_(symbols)))}
+        securities = {row.symbol:row for row in session.scalars(select(Security).where(Security.symbol.in_(symbols)))}
         for position in positions:
             code = position.symbol
-            source = latest(session,securities[code],market.CN_SNAPSHOT_KIND) if code in securities else None
+            security = securities.get(code)
+            source = latest(session,security.id,market.CN_SNAPSHOT_KIND) if security else None
             view, price = None,None
             if source is not None and market.cache_state(source,"CN")["state"]=="fresh" and source.payload["last_complete_session"]==target:
                 payload = source.payload
@@ -116,9 +118,16 @@ def holdings_report(day, target, scan):
                 action = (("add","收盘触发已有买点，先核对当前支撑、账户资金和组合风险。")
                           if code in buys and view["exit_level"] is not None and view["exit_level"]<2
                           else ("hold","继续观察关键区间；按收盘位置和保护条件复核。"))
-            report["items"].append({"symbol":code,"version":position.version,"market_id":source.id if source else None,
+            try:
+                valuation = (cn_research.valuation(session, security) if security else
+                             {"scenarios": [], "message": "人民币估值资料待补"} if cn_research._is_stock(code) else None)
+                fundamental = holding_reviews.fundamentals(valuation, price, "CNY")
+            except (ValueError, ArithmeticError, KeyError, TypeError):
+                fundamental = {"state":"unknown","text":"估值资料需要核对"}
+            report["items"].append({"symbol":code,"position_id":position.id,"version":position.version,"market_id":source.id if source else None,
                 "price":str(price) if price is not None else None,"technical":view,
-                "action":action[0],"reason":action[1],"protective_alerts":[],"add":None})
+                "action":action[0],"reason":action[1],"protective_alerts":[],"add":None,
+                "fundamental":fundamental})
     return report
 
 

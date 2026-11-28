@@ -2,12 +2,13 @@
 from datetime import date, datetime
 
 import httpx
+from sqlalchemy import select
 
 from . import cn_income, cn_sources, market, technical, watchlist
 from .notification_cards import summarize
 from .service import security_for
 from .stockanalysis_mg7 import Reader, StopFetch, USER_AGENT
-from .store import Session, latest, save_snapshot
+from .store import Security, Session, latest, save_snapshot
 
 VALUATION_KIND = "cn_weekly_valuation"
 
@@ -35,20 +36,31 @@ def valuation(session, security):
             "message":"预测财年已经结束，请等待新估值" if expired else "人民币财年 EPS × 历史 Forward PE，仅作估值参考"}
 
 
-def prepare(code):
-    security = security_for(code)
+def read_report(code):
+    """读取 A 股行情、技术区间和估值缓存，供弹窗和推送共用。"""
+    code = cn_sources.symbol(code, allow_etf=True)
     with Session() as session:
-        source = latest(session,security.id,market.CN_SNAPSHOT_KIND)
-        cached = valuation(session,security)
+        security = session.scalar(select(Security).where(Security.symbol == code))
+        source = latest(session, security.id, market.CN_SNAPSHOT_KIND) if security else None
+        if security:
+            cached = valuation(session, security)
+        else:
+            cached = {"scenarios": [], "message": "尚无人民币估值缓存"} if _is_stock(code) else None
         payload = source.payload if source else {}
         view = {**payload.get("technical",{})}
         view["stale"] = not technical.is_current(view)
-        report = {"symbol":code,"market":{**{k:payload.get(k) for k in ("last_price","last_complete_session")},
-                                          "technical":view},
-                  "cache":market.cache_state(source,"CN"),"profile":payload.get("profile") or {},
-                  "automatic_valuation_reference":cached}
-        return {"brief":summarize(report),"versions":{"market":source.id if source else None,
-                "cn_weekly_valuation":(cached or {}).get("id")}}
+        market_view = ({"id": source.id, "technical": view,
+                        **{key: payload.get(key) for key in ("last_price", "last_complete_session", "fetched_at")}}
+                       if source else None)
+        return {"symbol": code, "market": market_view, "cache": market.cache_state(source, "CN"),
+                "profile": payload.get("profile") or (security.profile if security else {}) or {},
+                "automatic_valuation_reference": cached}
+
+
+def prepare(code):
+    report = read_report(code)
+    return {"brief": summarize(report), "versions": {"market": (report["market"] or {}).get("id"),
+            "cn_weekly_valuation": (report["automatic_valuation_reference"] or {}).get("id")}}
 
 
 def weekly(job, result, *, allowed, checkpoint):
