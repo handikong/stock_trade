@@ -46,6 +46,24 @@ function table(headers, rows, numeric = []) {
 function stock(code, name = '', index = 0) {
   return `<div class="stock-cell"><span class="stock-avatar" style="color:${palette[index % palette.length]}">${esc(code.slice(0,2))}</span><div><a class="stock-link" href="#/research?symbol=${encodeURIComponent(code)}">${esc(code)}</a><span class="stock-name">${esc(name && name !== code ? name : '美股 · USD')}</span></div></div>`;
 }
+const holdingReviewColors = new Map([
+  ['risk',['红色','走势偏弱，或止损、减仓待复核']],
+  ['watch',['黄色','继续观察、估值偏高或止盈待复核']],
+  ['positive',['绿色','走势偏强，且收盘未超过有效估值上沿']],
+  ['pending',['灰色','待复盘、资料不足或历史复盘']],
+]);
+const holdingReviewLegend = `<div class="holding-review-legend"><strong>代码颜色说明</strong><ul>
+  ${Array.from(holdingReviewColors, ([grade,[label,description]]) =>
+    `<li><strong class="holding-grade-${grade}">${label}</strong> ${description}</li>`).join('')}
+  </ul></div>`;
+function holdingCode(position, market) {
+  const {symbol, review} = position;
+  const grade = holdingReviewColors.has(review?.tone) ? review.tone : 'pending';
+  const attrs = `class="holding-code holding-grade-${grade}" title="${esc(review?.label || '待复盘')}"`;
+  return market === 'US'
+    ? `<a ${attrs} href="#/research?symbol=${encodeURIComponent(symbol)}">${esc(symbol)}</a>`
+    : `<strong ${attrs}>${esc(symbol)}</strong>`;
+}
 function holdingResearchAction(position, market) {
   return `<button type="button" class="text-button holding-research-action" data-holding-research="${esc(position.id)}" data-market="${market}" aria-haspopup="dialog" aria-controls="holding-research-dialog" aria-label="股票评估：${esc(position.symbol)}">股票评估</button>`;
 }
@@ -95,13 +113,12 @@ function metric(label, value, note = '', valueTone = '', currency = false) {
   return `<div class="metric"><span>${esc(label)}</span><strong class="${valueTone}">${currency && value !== '—' ? '<small>USD</small>' : ''}${esc(value)}</strong><p>${esc(note)}</p></div>`;
 }
 function holdingReviewCell(review) {
-  if (!review) return badge('待复盘');
-  const theme = {risk:'negative',watch:'caution',positive:'positive'}[review.tone] || '';
+  if (!review) return '<span class="subline">待复盘</span>';
   const date = review.as_of_session ? `<span class="subline">${esc(review.as_of_session)} 收盘${review.is_current ? '' : ' · 历史复盘'}</span>` : '';
-  return `<div class="holding-review-cell">${badge(review.label,theme)}${date}
+  return `<details class="holding-review-cell"><summary>${esc(review.label)}</summary>${date}
     <p><strong>技术面</strong> ${esc(review.technical)}</p>
     <p><strong>基本面</strong> ${esc(review.fundamental)}</p>
-    ${review.reason ? `<details><summary>查看复盘依据</summary><p>${esc(review.reason)}</p></details>` : ''}</div>`;
+    ${review.reason ? `<p><strong>操作依据</strong> ${esc(review.reason)}</p>` : ''}</details>`;
 }
 function renderHoldings() {
   const data = state.workspace.holdings, s = data.summary;
@@ -111,15 +128,15 @@ function renderHoldings() {
   if (!data.items.length) {
     $('#positions-content').innerHTML = empty('记录你的第一笔持仓','输入股票、数量与成本均价，建立属于自己的持仓总览。',`<button class="secondary" data-add-position>${icon('plus')}添加持仓</button>`);
   } else {
-    $('#positions-content').innerHTML = table(['股票','持股数量','成本均价','价格','持仓市值','今日盈亏','浮动盈亏','持仓复盘','操作'],data.items.map((r,i) => [
-      stock(r.symbol,r.name,i),num(r.quantity,6),num(r.average_cost),
+    $('#positions-content').innerHTML = table(['股票','持股数量','成本均价','价格','持仓市值','今日盈亏','浮动盈亏','持仓复盘','操作'],data.items.map(r => [
+      holdingCode(r,'US'),num(r.quantity,6),num(r.average_cost),
       `<strong data-holding-price="${esc(r.id)}"></strong>`,
       '<span data-holding-field="market"></span><span class="subline" data-holding-field="market-note" hidden></span>',
       '<span data-holding-field="day-pnl"></span><span class="subline" data-holding-field="day-return"></span>',
       '<span data-holding-field="pnl"></span><span class="subline" data-holding-field="return"></span>',
       holdingReviewCell(r.review),
       `<div class="row-actions">${holdingResearchAction(r,'US')}<button class="text-button" data-trade-position="${esc(r.id)}" data-side="buy">登记加仓</button><button class="text-button remove" data-trade-position="${esc(r.id)}">登记卖出</button><button class="text-button" data-edit-position="${esc(r.id)}">编辑</button><button class="text-button remove" data-remove-position="${esc(r.id)}">移除</button></div>`
-    ]),[1,2,3,4,5,6]);
+    ]),[1,2,3,4,5,6]) + holdingReviewLegend;
   }
   renderIntraday();
 }
@@ -307,12 +324,20 @@ function zoneCard(z, digits = 2) {
 function renderTechnical(report) {
   const t = report.market?.technical;
   if (!t) return empty('尚无技术结果','首次查询需要获取日线，可点击“更新行情”。','',true);
-  if (t.stale || report.cache.state !== 'fresh' || t.status !== 'ready') return `<div class="notice">${esc(t.message || '行情或技术结果需要更新，当前不发布旧支撑压力。')}</div>`;
+  const cache = report.cache;
+  const closeReference = cache.reason === 'cache_age' && t.as_of && t.as_of === cache.expected_session;
+  const hint = message => `<div class="notice">${esc(message)}</div>`;
+  if (cache.state !== 'fresh' && !closeReference) return hint(cache.message || '行情待核对，请更新日线后再查看。');
+  if (t.stale) return hint('技术区间的算法版本或配置需要核对，请更新行情后重新计算。');
   const zones = t.zones || [];
+  if (t.status !== 'ready' || !zones.length) {
+    return hint(t.as_of ? '完整日线尚未形成符合条件的支撑或压力区间。' : t.message || '完整日线暂不足以计算技术区间。');
+  }
   const showZone = zone => zoneCard(zone,report.profile.currency === 'CNY' ? 3 : 2);
-  let html = `<div class="technical-grid">${[['support','支撑区间','support'],['resistance','压力区间','resistance']].map(([kind,label,cls]) => `<div><h3 class="level-heading ${cls}">${icon(kind === 'support' ? 'pie' : 'radar')}${label}</h3>${zones.filter(z => z.kind === kind).slice(0,4).map(showZone).join('') || '<p class="inline-note">尚未形成可展示的区间，不补造价位。</p>'}</div>`).join('')}</div>`;
+  let html = closeReference ? hint(`${t.as_of} 收盘参考 · ${cache.message}`) : '';
+  html += `<div class="technical-grid">${[['support','支撑区间','support'],['resistance','压力区间','resistance']].map(([kind,label,cls]) => `<div><h3 class="level-heading ${cls}">${icon(kind === 'support' ? 'pie' : 'radar')}${label}</h3>${zones.filter(z => z.kind === kind).slice(0,4).map(showZone).join('') || '<p class="inline-note">暂无符合条件的区间。</p>'}</div>`).join('')}</div>`;
   const inside = zones.filter(z => z.kind === 'inside');
-  if (inside.length) html += `<details class="inline-note"><summary>现价所在区间 · 方向待确认</summary>${inside.map(showZone).join('')}</details>`;
+  if (inside.length) html += `<details class="inline-note"><summary>收盘价所在区间 · 方向待确认</summary>${inside.map(showZone).join('')}</details>`;
   return html;
 }
 function renderCombined(report) {
@@ -581,14 +606,14 @@ async function loadCnHoldings({quiet = false} = {}) {
       + metric('持有标的',String(summary.count),'沪深股票与 ETF');
     content.innerHTML = items.length
       ? table(['证券','数量（股或份）','成本均价 · CNY','收盘参考 · CNY','参考市值 · CNY','今日盈亏 · CNY','浮动盈亏 · CNY','持仓复盘','操作'],items.map(row => [
-          `<strong class="mono">${esc(row.symbol)}</strong>${row.name ? `<span class="subline">${esc(row.name)}</span>` : ''}`,
+          holdingCode(row,'CN'),
           esc(row.quantity),esc(row.average_cost),cnQuote(row.quote),
           num(row.reference_market_value),
           `<span class="${tone(row.day_pnl)}">${signed(row.day_pnl)}</span><span class="subline">${pct(row.day_return)}</span>`,
           `<span class="${tone(row.unrealized_pnl)}">${signed(row.unrealized_pnl)}</span><span class="subline">${pct(row.unrealized_return)}</span>`,
           holdingReviewCell(row.review),
           `<div class="row-actions">${holdingResearchAction(row,'CN')}<button type="button" class="text-button" data-trade-position="${esc(row.id)}" data-market="CN" data-side="buy">加仓</button><button type="button" class="text-button remove" data-trade-position="${esc(row.id)}" data-market="CN">登记卖出</button><button type="button" class="text-button" data-edit-cn-position="${esc(row.id)}" aria-label="编辑 ${esc(row.symbol)} 持仓">编辑</button><button type="button" class="text-button remove" data-remove-cn-position="${esc(row.id)}" aria-label="移除 ${esc(row.symbol)} 持仓">移除</button></div>`
-        ]),[1,2,3,4,5,6])
+        ]),[1,2,3,4,5,6]) + holdingReviewLegend
       : empty('还没有 A 股持仓','可以登记已经持有的沪深股票或 ETF。');
     updateBusy();
   } catch (error) {

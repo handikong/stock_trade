@@ -75,23 +75,38 @@ def cache_state(item, region="US", *, history_start=None):
     except Exception:
         return {"state":"unknown","message":"交易日历暂不可用，不能确认缓存新鲜度"}
     last=payload.get("last_complete_session","")
+    coverage_ok = payload.get("coverage_ok", False)
+    reason = None
     message = None
     if region == "CN":
         # 当日收盘行情要跨夜用于下个交易日 09:00，休市期间也不重复拉相同的日线。
         quote_current = last==expected and payload.get("calendar")=="XSHG"
         rejected_only = _cn_rejected_only(payload)
         outside_window = bool(history_start and rejected_only and max(payload["missing_sessions"]) < history_start)
-        ready = quote_current and (payload.get("coverage_ok",False) or outside_window)
+        ready = quote_current and (coverage_ok or outside_window)
         if quote_current and rejected_only:
             message = ("目标收盘及策略窗口有效，已隔离窗口外异常日线" if ready else
                        "目标收盘已保存，历史 OHLC 异常日线已隔离")
     else:
         acquired=datetime.fromisoformat(payload["fetched_at"])
         ttl_ok=(datetime.now(timezone.utc)-acquired).total_seconds()<settings.market_cache_hours*3600
-        ready=last>=expected and payload.get("coverage_ok",False) and ttl_ok
+        ready=last>=expected and coverage_ok and ttl_ok
+    if message is None:
+        if ready:
+            message = "命中完整有效缓存"
+        elif last != expected:
+            message = f"目标收盘日 {expected}，缓存收盘日 {last or '未知'}，请更新行情"
+        elif not coverage_ok:
+            missing = len(payload.get("missing_sessions") or [])
+            message = f"历史日线有 {missing} 个交易日待补" if missing else "历史日线覆盖需核对"
+        elif region == "US":
+            reason = "cache_age"
+            message = f"日线缓存取得时间已达到 {settings.market_cache_hours} 小时复核期限"
+        else:
+            message = "沪深日线使用的交易日历需核对"
     return {"state":"fresh" if ready else "stale","expected_session":expected,
         "last_complete_session":payload.get("last_complete_session"),"fetched_at":payload["fetched_at"],
-        "message":message or ("命中完整有效缓存" if ready else "缓存需补齐或复核；旧资料仅供研究参考")}
+        "message":message,"reason":reason}
 
 
 def _ohlc(row, close, session_date, *, accept_float_noise=False):

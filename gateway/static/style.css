@@ -142,10 +142,18 @@
 .allocation-choice i { width:10px; height:10px; border-radius:50%; }
 .allocation-pie-data [data-allocation-source] { margin-top:8px; }
 .allocation-empty { color:var(--muted); font-size:13px; }
-.holding-review-cell { min-width:230px; width:260px; font-size:12px; line-height:1.65; }
+.holding-code { font:600 13px var(--mono); white-space:nowrap; }
+a.holding-code:hover { text-decoration:underline; }
+.holding-grade-risk { color:var(--loss); }
+.holding-grade-watch { color:var(--warning); }
+.holding-grade-positive { color:var(--gain); }
+.holding-grade-pending { color:var(--muted); }
+.holding-review-legend { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; padding:12px 24px; border-top:1px solid var(--border); font-size:12px; }
+.holding-review-legend ul { display:flex; flex-wrap:wrap; gap:6px 16px; margin:0; padding:0; list-style:none; }
+.holding-review-cell { max-width:260px; font-size:12px; line-height:1.65; }
 .holding-review-cell p { margin-top:5px; color:var(--muted); }
 .holding-review-cell p strong { color:var(--ink); }
-.holding-review-cell summary { color:var(--accent-hover); }
+.holding-review-cell summary { color:var(--accent-hover); white-space:nowrap; }
 .holding-research-action { color:var(--accent-hover); white-space:nowrap; }
 #holding-research-dialog { width:min(780px,calc(100vw - 24px)); padding:0; }
 #holding-research-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
