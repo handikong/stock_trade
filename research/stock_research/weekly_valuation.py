@@ -9,6 +9,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from .config import settings
+from .stockanalysis_mg7 import MIN_PE_SAMPLES
 from .store import Job, Session, WatchlistEntry, latest, save_snapshot, stamp
 
 logger = logging.getLogger(__name__)
@@ -48,8 +49,12 @@ def _input_key(key, value):
 
 
 def _scenarios(eps, pe, day):
-    if not eps or not pe:
-        return [], "EPS 或 PE 资料未齐，暂无法计算估值区间"
+    if not eps and not pe:
+        return [], "缺少财年 EPS 和历史季度 Forward PE"
+    if not eps:
+        return [], "缺少可用的财年 EPS"
+    if not pe:
+        return [], "缺少可用的历史季度 Forward PE"
     if eps.get("fetched_at") != pe.get("fetched_at") and not (eps.get("corrected") or pe.get("corrected")):
         return [], "缺少同批完整数据，无法计算估值区间"
     if eps["period_end"] < day:
@@ -136,25 +141,48 @@ def correct(security, changes, expected_id):
         return _view(snapshot)
 
 
+def _eps_issue(eps, day):
+    if not eps:
+        return "本次未取得预测数据"
+    if not eps.get("period_end"):
+        return "未取得与预测财年对应的完整截止日"
+    if eps["period_end"] < day:
+        return f"公开预测财年已于 {eps['period_end']} 结束"
+    if any(eps.get(key) is None for key in EPS):
+        return "公开预测缺少低、均、高三档中的数值"
+    return None
+
+
 def _save(session, security_id, row, fetched_at, day):
     previous = latest(session,security_id,KIND)
     value = dict(previous.payload) if previous else {}
     old_inputs = _source_inputs(value)
     old_eps = value.get("eps") or {}
-    issues = row["errors"] + row["quality_flags"]
+    errors = {}
+    issues = list(row["quality_flags"])
+    for issue in row["errors"]:
+        field, _, detail = issue.partition("：")
+        if field in ("eps", "forward_pe") and detail:
+            errors[field] = detail
+        else:
+            issues.append(issue)
     updated = []
     eps, pe = row.get("eps"), row.get("forward_pe")
-    if (eps and not row["quality_flags"] and (eps.get("period_end") or "")>=day
-            and all(eps.get(key) is not None for key in ("low","mean","high"))):
+    eps_problem = errors.get("eps") or _eps_issue(eps, day)
+    if eps_problem:
+        issues.append(f"财年 EPS：{eps_problem}")
+    elif not row["quality_flags"]:
         value["eps"] = {**eps,"fetched_at":fetched_at,"url":row["forecast_url"]}
         updated.append("eps")
-    else:
-        issues.append("本次没有可采用的财年 EPS")
-    if pe and all(pe.get(key) is not None and Decimal(pe[key])>0 for key in ("p25","p50","p75")):
+    if pe and all(pe.get(key) is not None and Decimal(pe[key])>0 for key in PE):
         value["forward_pe"] = {**pe,"fetched_at":fetched_at,"url":row["ratios_url"]}
         updated.append("forward_pe")
+    elif "forward_pe" in errors:
+        issues.append(f"历史季度 Forward PE：{errors['forward_pe']}")
+    elif pe:
+        issues.append(f"历史季度 Forward PE：近五年有效样本 {pe['sample_count']} 个，至少需要 {MIN_PE_SAMPLES} 个")
     else:
-        issues.append("本次没有足够的有效历史 Forward PE 样本")
+        issues.append("历史季度 Forward PE：本次未采集")
     new_inputs = _source_inputs(value)
     corrections = dict(value.get("corrections",{}))
     for group, fields in (("eps",EPS_FIELDS),("forward_pe",PE_FIELDS)):

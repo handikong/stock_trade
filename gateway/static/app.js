@@ -280,18 +280,24 @@ function renderWeeklyValuation(view) {
   const currency = view.currency || eps?.currency_per_share || 'USD';
   const epsValues = [eps?.low,eps?.mean,eps?.high];
   const peValues = [pe?.p25,pe?.p50,pe?.p75];
+  const sourceTime = (part, key) => {
+    if (!part.fetched_at) return '';
+    const retained = attempt?.updated && !attempt.updated.includes(key);
+    return ` · ${retained ? '沿用缓存' : '取得于'} ${when(part.fetched_at)}`;
+  };
   const grid = scenarios.length ? `<div class="scenario-grid">${scenarios.map((row,i) =>
     `<div class="scenario ${i === 1 ? 'base' : ''}"><span>${esc(row.name)}</span><strong>${num(row.price)} ${esc(currency)}</strong><p>EPS ${num(row.eps ?? epsValues[i],4)} × PE ${num(row.pe ?? peValues[i])}</p></div>`).join('')}</div>` : '';
   const note = [
-    attempt && `Stock Analysis · 最近尝试 ${attempt.date}（北京时间）${view.stale ? ' · 含一周前资料' : ''}`,
+    attempt && `Stock Analysis · 最近尝试 ${attempt.date}（北京时间）${view.stale ? ' · 部分资料已满 7 天' : ''}`,
     !attempt && view.as_of && `估值日期 ${view.as_of}${view.stale ? ' · 含旧数据' : ''}`,
     corrected && `含网页更正 · ${when(corrected)}`,
-    eps && `财年截至 ${eps.period_end} · 三档 EPS ${num(eps.low,4)} / ${num(eps.mean,4)} / ${num(eps.high,4)} ${eps.currency_per_share}${eps.fetched_at ? ' · 源数据 ' + when(eps.fetched_at) : ''}`,
-    pe && `Forward PE ${num(pe.p25)} / ${num(pe.p50)} / ${num(pe.p75)}${pe.sample_count != null ? ' · 源表样本 ' + pe.sample_count : ''}${pe.fetched_at ? ' · 源数据 ' + when(pe.fetched_at) : ''}`,
+    eps && `财年截至 ${eps.period_end} · 三档 EPS ${num(eps.low,4)} / ${num(eps.mean,4)} / ${num(eps.high,4)} ${eps.currency_per_share}${sourceTime(eps,'eps')}`,
+    pe && `历史季度 Forward PE ${num(pe.p25)} / ${num(pe.p50)} / ${num(pe.p75)}${pe.sample_count != null ? ' · 有效样本 ' + pe.sample_count + ' 个' : ''}${sourceTime(pe,'forward_pe')}`,
     view.message,
-    ...(attempt?.issues || []).map(issue => '自动来源：' + issue),
   ].filter(Boolean).map(line => `<p class="inline-note">${esc(line)}</p>`).join('');
-  return grid + note;
+  const issues = [...new Set(attempt?.issues || [])];
+  const details = issues.length ? `<details class="inline-note"><summary>本次更新缺项</summary>${issues.map(issue => `<p>${esc(issue)}</p>`).join('')}</details>` : '';
+  return grid + note + details;
 }
 function zoneCard(z, digits = 2) {
   const quoted = z.quote_low != null && z.quote_high != null, low = quoted ? z.quote_low : z.low, high = quoted ? z.quote_high : z.high;
